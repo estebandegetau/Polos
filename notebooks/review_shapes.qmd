@@ -1,0 +1,49 @@
+---
+title: "The shape of polos"
+format: html
+---
+
+
+
+```{r}
+
+rm(list = ls())
+gc()
+
+pacman::p_load(
+    tidyverse,
+    here,
+    sf
+    )
+
+
+```
+
+
+```{r}
+
+polos <- here("data/shapes/polo_test") |>
+    st_read()
+
+
+polos_crs <- polos |>
+    st_crs()
+
+polos |>
+    ggplot() +
+    geom_sf()
+
+```
+
+
+```{r}
+neza <- st_read(here("data/shapes/podecobi_neza.geojson"))
+# or GeoJSON
+# neza <- st_read("podecobi_neza.geojson")
+
+# CRS is UTM 14N; for web maps, reproject to WGS84 lon/lat:
+neza_ll <- st_transform(neza, 4326)
+
+# Plot
+plot(st_geometry(neza), col = NA, border = "red")
+```

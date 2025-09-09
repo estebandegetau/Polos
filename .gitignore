@@ -2,4 +2,8 @@ data/
 .Rprofile
 settings.json
 antecedentes/
+*.png
 _targets/
+*.html
+*_files/
+*.pdf

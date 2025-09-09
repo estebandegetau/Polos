@@ -1,0 +1,551 @@
+---
+title: "Review data"
+format: html
+lang: es
+bibliography: references.bib
+---
+
+```{r}
+#| label: steup
+#| include: false
+#| cache: false
+
+rm(list = ls())
+gc()
+
+pacman::p_load(
+    tidyverse,
+    here,
+    targets,
+    fixest,
+    gtsummary,
+    gt,
+    modelsummary
+)
+
+here::i_am("notebooks/review_data.qmd")
+
+tar_config_set(store = here("_targets"))
+
+theme_set(theme_minimal())
+
+```
+
+```{r}
+
+employment <- tar_read(did_data)
+
+```
+
+```{r}
+
+
+
+employment |>
+    group_by(treat_start) |>
+    summarise(
+        muns = n_distinct(cve_municipio)
+    )
+
+employment |>
+    group_by(treat_g) |>
+    summarise(
+        muns = n_distinct(cve_municipio)
+    )
+
+employment |>
+    group_by(date) |>
+    summarise(
+        muns = n_distinct(cve_municipio)
+    ) |>
+    ggplot(aes(date, muns)) +
+    geom_point() +
+    geom_line() 
+
+
+employment |> 
+    filter(treat_g < 1000, treated_group == 1) |>
+    ggplot(aes(x = treat_t, y = ta, color = factor(treat_g))) +
+    stat_summary(fun = "mean", geom = "line") +
+    facet_wrap(~factor(treat_g), scale = "free_y") +
+    geom_vline(xintercept = 0, linetype = "dashed") +
+    coord_cartesian(xlim = c(-15, 15))
+
+
+
+balance_across_g <- employment |>
+    summarise(
+        .by = c(treat_sexenio, treat_g),
+        min_t = min(treat_t),
+        max_t = max(treat_t),
+    ) |>
+    drop_na() |>
+    summarise(
+        .by = treat_sexenio,
+        start_t = max(min_t),
+        end_t = min(max_t)
+    )
+    
+
+employment_balance_t <- employment |> 
+    left_join(balance_across_g) |>
+    filter(between(treat_t, start_t, end_t)) 
+
+
+
+
+```
+
+```{r}
+#| label: fig-across-sectors
+#| fig-cap: "Empleo en municipios con presencia de Polos de Desarrollo"
+#| fig-subcap: 
+#|  - "Trabajadores asegurados"
+#|  - "Empresas"
+#|  - "Salario"
+#| layout-ncol: 1
+#| fig-width: 8
+#| fig-height: 5
+compare_across_sectors <- function(data, variable) {
+  data |>
+    filter(treat_g < 1000, treat_sexenio == "AMLO") |>
+    mutate(
+        treated_group = factor(
+            treated_group,
+            levels = c(0, 1),
+            labels = c("Sector no elegible", "Sector Elegible")
+        )
+    ) |>
+    ggplot(aes(
+      x = treat_t,
+      y = {{ variable }},
+      color = factor(treated_group)
+    )) +
+    stat_summary(fun = "mean", geom = "line") +
+    facet_wrap(~ factor(treated_group)) +
+    geom_vline(xintercept = 0, linetype = "dashed") +
+    coord_cartesian(xlim = c(-15, 25)) +
+    theme(legend.position = "none") +
+    labs(
+        x = "Meses desde el inicio del Polo de Desarrollo"
+    )
+}
+
+employment_balance_t |>
+  compare_across_sectors(ta) +
+  labs(
+    y = "Trabajadores asegurados"
+  )
+
+
+employment_balance_t |>
+  compare_across_sectors(firms) +
+  labs(
+    y = "Número de empresas"
+  )
+
+employment_balance_t |>
+  compare_across_sectors(mean_wage) +
+  labs(
+    y = "Salario promedio (pesos)"
+  )
+```
+
+```{r}
+#| label: fig-trends
+#| fig-cap: "Crecimiento porcentual anual en municipios con Polos de Desarrollo"
+#| fig-height: 6
+#| fig-width: 8
+
+
+start_dates <- employment |>
+  filter(treat_t == 0) |>
+  distinct(treat_g, date, treat_sexenio) |>
+  mutate(
+    treat_g = factor(
+      treat_g,
+      levels = c(17, 22, 1000),
+      labels = c("Grupo 1", "Grupo 2", "Control")
+    )
+  )
+
+monthly_summary <- employment |>
+  group_by(date, treat_g, treated_group, treat_sexenio) |>
+  summarise(
+    mean_wage = weighted.mean(mean_wage, ta, na.rm = TRUE),
+    firms = sum(firms, na.rm = TRUE),
+    ta = sum(ta, na.rm = TRUE)
+  ) |>
+  ungroup() |>
+  pivot_longer(
+    cols = c(ta, firms, mean_wage),
+    names_to = "variable",
+    values_to = "value"
+  ) |>
+  arrange(variable, treated_group, date, treat_g, treat_sexenio) |>
+  mutate(
+    .by = c(variable, treated_group, treat_g, treat_sexenio),
+    per_change = (value / lag(value, n = 12) - 1)
+  ) 
+
+
+max_date <- max(monthly_summary$date)
+
+monthly_summary |>
+  filter(treat_g == 1000 | treat_sexenio == "AMLO") |>
+  mutate(
+    treated_group = factor(
+      treated_group,
+      levels = c(0, 1),
+      labels = c("Sector no elegible", "Sector Elegible")
+    ),
+    treat_g = factor(
+        treat_g,
+        levels = c(17, 22, 1000),
+        labels = c("Grupo 1", "Grupo 2", "Control")
+    ),
+    variable = factor(
+      variable,
+      levels = c("ta", "firms", "mean_wage"),
+      labels = c(
+        "Trabajadores asegurados",
+        "Número de empresas",
+        "Salario promedio (pesos)"
+    )
+  )) |>
+  ggplot(aes(x = date, y = per_change, color = factor(treat_g))) +
+  geom_line() +
+  geom_vline(
+    data = start_dates |> filter(treat_sexenio == "AMLO"),
+    aes(xintercept = date, color = factor(treat_g)),
+    linetype = "dashed"
+  ) +
+  geom_hline(yintercept = 0) +
+  facet_grid(
+    cols = vars(treated_group),
+    rows = vars(variable),
+    scales = "free_y"
+  ) +
+  coord_cartesian(xlim = c(ym("2023-01"), max_date)) +
+  labs(
+    x = "Fecha",
+    y = "Cambio porcentual anual",
+    color = "Grupo de tratamiento"
+  ) +
+    scale_y_continuous(labels = scales::percent_format(accuracy = 1))
+
+
+```
+
+```{r}
+#| eval: false
+employment_long <- employment_balance_t |>
+  filter(treat_g < 1000, treat_sexenio == "AMLO") |>
+  pivot_longer(
+    cols = c(ta, firms, mean_wage),
+    names_to = "variable",
+    values_to = "value"
+  ) |>
+  arrange(variable, treated_group, cve_municipio, treat_g, treat_t) |>
+  mutate(
+    .by = c(variable, treated_group, cve_municipio, treat_g),
+    per_change = (value / lag(value, n = 12) - 1)
+  )
+
+employment |>
+    distinct(cve_municipio, treat_g) |>
+    View()
+
+employment_long |>
+  ggplot(aes(x = treat_t, y = per_change, color = factor(cve_municipio))) +
+  geom_line() +
+  geom_hline(yintercept = 0) +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  facet_grid(
+    cols = vars(treated_group),
+    rows = vars(variable),
+    scales = "free_y"
+  ) +
+  coord_cartesian(xlim = c(-5, 25))
+
+
+```
+
+```{r}
+#| label: fig-trends-sector
+#| fig-cap: "Crecimiento porcentual anual en municipios con Polos de Desarrollo"
+#| fig-height: 6
+#| fig-width: 8
+
+
+
+employment_long <- employment_balance_t |>
+    filter(treat_g < 1000, treat_sexenio == "AMLO") |>
+    summarise(
+        .by = c(treat_t, treated_group),
+        mean_wage = weighted.mean(mean_wage, ta, na.rm = TRUE),
+        ta = sum(ta, na.rm = TRUE),
+        firms = sum(firms, na.rm = TRUE)
+        
+    ) |>
+    pivot_longer(
+        cols = c(ta, firms, mean_wage),
+        names_to = "variable",
+        values_to = "value"
+    ) |>
+    arrange(variable, treated_group, treat_t) |>
+    mutate(
+        .by = c(variable, treated_group),
+        per_change = (value / lag(value, n = 12) - 1)
+    ) |>
+    mutate(
+        variable = factor(
+            variable,
+            levels = c("ta", "firms", "mean_wage"),
+            labels = c(
+                "Trabajadores asegurados",
+                "Número de empresas",
+                "Salario promedio (pesos)"
+            )
+        ),
+        treated_group = factor(
+            treated_group,
+            levels = c(0, 1),
+            labels = c("Sector no elegible", "Sector Elegible")
+        )
+    )
+    
+employment_long |>
+    ggplot(aes(x = treat_t, y = per_change, color = treated_group)) +
+    geom_line() +
+     geom_hline(yintercept = 0) +
+    geom_vline(xintercept = 0, linetype = "dashed") +
+    facet_grid(
+        rows = vars(variable),
+        scales = "free_y"
+    ) +
+    coord_cartesian(xlim = c(-4, 22)) +
+    labs(
+        x = "Meses desde el inicio del Polo de Desarrollo",
+        y = "Cambio porcentual anual",
+        color = "Elegibilidad a polo de desarrollo"
+    ) +
+    scale_y_continuous(labels = scales::percent_format(accuracy = 1)) +
+    theme(legend.position = "top")
+
+```
+
+```{r}
+#| label: fig-cross-section
+#| fig-cap: "Distribución de municipios con y sin Polos de Desarrollo"
+#| fig-subcap:
+#|  - "Trabajadores asegurados"
+#|  - "Empresas"
+#|  - "Salario"
+#| fig-width: 6
+#| fig-height: 4
+
+
+treated <- employment |>
+  filter(treat_t == 0)
+
+
+treat_g_labs <- treated |>
+    distinct(treat_g, date) |>
+    mutate(
+        date = format(date, "%b %Y"),
+    ) |>
+        rename(polo_start = date) 
+
+interest_t <- treated |> distinct(t)
+
+untreated <- employment |>
+  filter(is.na(treat_start)) |>
+  inner_join(interest_t) |>
+  select(!treat_g) |>
+  rename(treat_g = t)
+
+all <- bind_rows(treated, untreated)
+
+cross_section <- all |>
+  summarise(
+    .by = c(cve_municipio, treated_mun, treat_g),
+    ta_exposed = sum(ta[treated_group == 1], na.rm = TRUE) /
+      sum(ta, na.rm = TRUE),
+    mean_wage = weighted.mean(mean_wage, ta, na.rm = TRUE),
+    ta = sum(ta, na.rm = TRUE),
+    firms = sum(firms, na.rm = TRUE)
+  ) |>
+  left_join(treat_g_labs, by = "treat_g") 
+
+
+make_boxplots <- function(data, outcome) {
+  data |>
+    mutate(
+        treated_mun = factor(
+            treated_mun,
+            levels = c(0, 1),
+            labels = c("Sin Polos", "Con Polos")
+        )
+    ) |>
+    ggplot(aes(
+      x = factor(treated_mun),
+      y = {{ outcome }},
+      fill = factor(treated_mun)
+    )) +
+    geom_boxplot(alpha = 0.5) +
+    facet_wrap(~polo_start, scales = "free_y") +
+    scale_y_log10(labels = scales::comma) +
+    labs(
+        x = "",
+        fill = "Municipio:"
+    ) +
+    theme(legend.position = "none")
+}
+
+cross_section |>
+  make_boxplots(ta) +
+  labs(
+    y = "Trabajadores asegurados"
+  )
+
+cross_section |>
+  make_boxplots(firms) +
+  labs(
+    y = "Número de empresas"
+  )
+
+
+cross_section |>
+  make_boxplots(mean_wage) +
+  labs(
+    y = "Salario promedio (pesos)"
+  )
+
+```
+
+```{r}
+
+
+
+employment |>
+    group_by(date) |>
+    summarise(ta = sum(ta)) |>
+    ggplot(aes(date, ta)) +
+    geom_point() +
+    geom_line()
+
+```
+
+```{r}
+#| label: fig-sunab
+#| fig-cap: "Efectos del programa de Polos de Desarrollo. Modelo de diferencia en diferencias [@sun2021]"
+#| fig-subcap:
+#|  - "Trabajadores asegurados"
+#|  - "Empresas"
+#|  - "Salario"
+#| fig-height: 4
+#| fig-width: 6
+sunab_results <- tar_read(sunab_results)
+
+
+my_coefplot <- function(model) {
+  model |>
+    coeftable() |>
+    as_tibble(rownames = "term") |>
+    janitor::clean_names() |>
+    mutate(
+      term = str_remove(term, "t::") |>
+        as.numeric(),
+      left = estimate - 1.96 * std_error,
+      right = estimate + 1.96 * std_error
+    ) |>
+    ggplot(aes(x = term, y = estimate)) +
+    geom_point() +
+    geom_line() +
+    geom_ribbon(
+      aes(ymin = left, ymax = right),
+      alpha = 0.2,
+      fill = "lightblue"
+    ) +
+    geom_hline(yintercept = 0) +
+    labs(
+      x = "Meses desde el inicio del Polo de Desarrollo"
+    ) +
+      scale_x_continuous(breaks = seq(-24, 24, by = 6)) 
+}
+
+sunab_results[[1]] |>
+  my_coefplot() +
+  labs(
+    y = "Efecto sobre trabajadores asegurados"
+  )
+
+sunab_results[[2]] |>
+  my_coefplot() +
+  labs(
+    y = "Efecto sobre número de empresas"
+  )
+
+sunab_results[[3]] |>
+  my_coefplot() +
+  labs(
+    y = "Efecto sobre salario promedio (pesos)"
+  )
+```
+
+```{r}
+
+
+
+
+employment_balance_t |>
+    filter(treat_g < 1000, treat_sexenio == "AMLO", treated_group == 1) |>
+    mutate(
+        treated_group = factor(
+            treated_group,
+            levels = c(0, 1),
+            labels = c("Sector no elegible", "Sector Elegible")
+        )
+    ) |>
+    ggplot(aes(
+      x = treat_t,
+      y = ta,
+      color = factor(treated_group)
+    )) +
+    stat_summary(fun = "mean", geom = "line") +
+    facet_wrap(~ factor(cve_municipio)) +
+    geom_vline(xintercept = 0, linetype = "dashed") +
+    coord_cartesian(xlim = c(-15, 25)) +
+    theme(legend.position = "none") +
+    labs(
+        x = "Meses desde el inicio del Polo de Desarrollo"
+    )
+
+employment_balance_t |>
+    filter(treat_g < 1000, treat_sexenio == "AMLO", treated_group == 1, cve_municipio == "D67") |>
+    mutate(
+        treated_group = factor(
+            treated_group,
+            levels = c(0, 1),
+            labels = c("Sector no elegible", "Sector Elegible")
+        )
+    ) |>
+    ggplot(aes(
+      x = date,
+      y = ta,
+      color = factor(treated_group)
+    )) +
+    stat_summary(fun = "mean", geom = "line") +
+    facet_wrap(~ factor(grupo)) +
+   # geom_vline(xintercept = 0, linetype = "dashed") +
+  #  coord_cartesian(xlim = c(-15, 25)) +
+    theme(legend.position = "none") +
+    labs(
+        x = "Meses desde el inicio del Polo de Desarrollo"
+    )
+
+```
+
+
+## Referencias
